@@ -12,6 +12,7 @@ This folder does not use the thesis code in `02_code/`.
 | B | PPO + predict the goal's relative pose and visibility | Labels are free from the simulator |
 | C | PPO + predict coarse depth classes | The 2021 prior, so the one to beat |
 | D | PPO + match VGGT features | Foundation-model teacher |
+| H | PPO + predict the walking distance to the goal | Second-best RGB task in the 2021 paper. Optional |
 | F | As D, but each frame gets another frame's target | Shows whether any gain comes from geometry |
 
 Arm F controls for one teacher at a time. If B wins the pilot, rerun it with
@@ -59,6 +60,8 @@ python -m geonav benchmark --scenes scenes/train.txt
 bash scripts/run_pilot.sh
 ```
 
+To leave out path length, run `ARMS="A B C D F" bash scripts/run_pilot.sh`.
+
 It trains all arms, evaluates them on the same held-out episodes and prints the comparison table.
 Continue to the main study only if a geometric arm beats A, C and F across seeds, or if the ranking
 of teachers is clear enough to be the finding.
@@ -86,6 +89,9 @@ of teachers is clear enough to be the finding.
   also reads the GRU state, they supervise every frame, and they use a fixed loss weight of 1. Ours
   follows the same rules as the other teachers instead. The paper does not list its bin edges, so
   `DEPTH_EDGES` in `geonav/geometry.py` is our choice.
+- **Path length (arm H)** uses the same paper's loss, but not the same input. Their agent is told
+  where the goal is. Ours only sees a photo of it, so when the goal is out of view the teacher can
+  only be matched by an average guess. Expect less help than in their paper.
 - **PPO settings** (32 environments, 64 steps, learning rate 2.5e-4) are common Habitat defaults,
   not values tuned for this task.
 - **Short training:** goals start at up to 3 m and reach 10 m after 30% of training.

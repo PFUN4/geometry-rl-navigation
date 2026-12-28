@@ -7,6 +7,8 @@ from geonav.model import Policy
 from geonav.ppo import Trainer
 from geonav.teachers import TEACHERS, PoseTeacher, shuffle
 
+ARM_OF = {"pose": "B", "depth": "C", "vggt": "D", "path": "H"}
+
 
 def test_arms_change_only_the_teacher():
     base = vars(make_config("A"))
@@ -40,7 +42,7 @@ def test_same_seed_gives_same_start_and_same_first_rollout(small, cue_envs):
 
 @pytest.mark.parametrize("name", TEACHERS)
 def test_teacher_trains_the_encoder_but_not_the_rest_of_the_policy(small, cue_envs, name):
-    cfg = small({"pose": "B", "depth": "C", "vggt": "D"}[name])
+    cfg = small(ARM_OF[name])
     t = Trainer(cfg, cue_envs(cfg))
     t.begin()
     batch = t.collect()
@@ -53,13 +55,14 @@ def test_teacher_trains_the_encoder_but_not_the_rest_of_the_policy(small, cue_en
 
 @pytest.mark.parametrize("name", TEACHERS)
 def test_teacher_loss_falls_on_a_fixed_batch(small, name):
-    cfg = small({"pose": "B", "depth": "C", "vggt": "D"}[name])
+    cfg = small(ARM_OF[name])
     torch.manual_seed(0)
     policy = Policy(cfg)
     encoder = policy.encoder
     teacher = TEACHERS[name](cfg, encoder.map_channels, encoder.map_size)
     rgb, goal = (torch.randint(0, 256, (8, 112, 112, 3), dtype=torch.uint8) for _ in range(2))
-    labels = {"depth": torch.randint(-1, 8, (8, 4, 4)), "pose": torch.rand(8, 6)}
+    labels = {"depth": torch.randint(-1, 8, (8, 4, 4)), "pose": torch.rand(8, 6),
+              "path": 10 * torch.rand(8)}  # fmt: skip
     targets = teacher.targets(rgb, goal, labels)
     params = [*encoder.parameters(), *teacher.parameters()]
     opt = torch.optim.Adam(params, 1e-3)
@@ -97,6 +100,22 @@ def test_depth_holes_do_not_count(small):
     torch.testing.assert_close(teacher.loss(fmap, {"depth": one}), expected)
 
 
+def test_large_head_gradient_does_not_shrink_the_policy_step(small, cue_envs):
+    """Only the size of the head's own gradient differs between the two runs."""
+    norms = []
+    for scale in (1.0, 1e6):
+        cfg = small("C")
+        t = Trainer(cfg, cue_envs(cfg))
+        for p in t.teacher.parameters():
+            p.register_hook(lambda g, scale=scale: g * scale)
+        t.begin()
+        batch = t.collect()
+        t.optimizer.step = lambda: None
+        t.update(batch)
+        norms.append(torch.stack([p.grad.norm() for p in t.policy.parameters()]))
+    torch.testing.assert_close(norms[0], norms[1])
+
+
 def test_shuffle_keeps_the_values_and_moves_every_frame():
     g = torch.Generator().manual_seed(0)
     x = {"a": torch.arange(50), "b": torch.arange(50) * 2}
@@ -107,7 +126,7 @@ def test_shuffle_keeps_the_values_and_moves_every_frame():
 
 
 def test_teacher_gradient_is_scaled_to_the_requested_ratio(small, cue_envs):
-    for arm in "BCDF":
+    for arm in "BCDFH":
         cfg = small(arm, aux_grad_ratio=0.5, aux_max_weight=1e9)
         t = Trainer(cfg, cue_envs(cfg))
         t.begin()

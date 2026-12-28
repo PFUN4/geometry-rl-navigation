@@ -205,6 +205,8 @@ class ImageNavEnv:
             )
             pose = relative_pose(position, yaw, self.episode.goal, self.episode.goal_yaw)
             labels["pose"] = np.append(pose, np.float32(seen))
+        elif cfg.teacher == "path":
+            labels["path"] = np.float32(self.distance)
         return {"rgb": view["rgb"][..., :3].copy(), "goal": self.goal_image, "labels": labels}
 
     def step(self, action: int):

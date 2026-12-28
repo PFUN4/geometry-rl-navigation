@@ -35,7 +35,7 @@ def measure(cfg, updates):
 def main(argv=None):
     p = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawTextHelpFormatter)
     p.add_argument("--scenes", required=True)
-    p.add_argument("--arms", nargs="+", default=list("ABCDF"), choices=sorted(ARMS))
+    p.add_argument("--arms", nargs="+", default=list("ABCDFH"), choices=sorted(ARMS))
     p.add_argument("--updates", type=int, default=20)
     p.add_argument("--pilot-seeds", type=int, default=3)
     p.add_argument("--set", nargs="*", default=[], help="e.g. num_envs=16 vggt_image_size=168")

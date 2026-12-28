@@ -65,6 +65,27 @@ class PoseTeacher(nn.Module):
         return error[:, 5].mean() + (pose * seen).sum() / seen.sum().clamp(min=1)
 
 
+class PathTeacher(nn.Module):
+    """Predict the walking distance to the goal in metres, after Desai and Lee (WACV 2021).
+
+    The loss is theirs. Their head also receives the goal's coordinates, which an image-goal agent
+    does not have, so when the goal is out of view the best this one can do is an average guess.
+    """
+
+    def __init__(self, cfg: Config, channels: int, map_size: int):
+        super().__init__()
+        self.net = nn.Sequential(
+            _trunk(channels), nn.Flatten(), nn.Linear(256 * map_size**2, 256), nn.ReLU()
+        )
+        self.out = nn.Linear(256, 1)
+
+    def targets(self, rgb, goal, labels):
+        return {"path": labels["path"]}
+
+    def loss(self, fmap, targets):
+        return F.mse_loss(self.out(self.net(fmap)).float().squeeze(1), targets["path"])
+
+
 class VGGTTeacher(nn.Module):
     """Match the patch features of a frozen VGGT that sees the current view and the goal."""
 
@@ -149,7 +170,12 @@ def load_backbone(cfg: Config):
     return VGGTBackbone(cfg)
 
 
-TEACHERS = {"depth": DepthTeacher, "pose": PoseTeacher, "vggt": VGGTTeacher}
+TEACHERS = {
+    "depth": DepthTeacher,
+    "path": PathTeacher,
+    "pose": PoseTeacher,
+    "vggt": VGGTTeacher,
+}
 
 
 def shuffle(targets: dict, generator: torch.Generator) -> dict:

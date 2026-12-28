@@ -68,6 +68,7 @@ class CueEnv:
         labels = {
             "depth": np.full((4, 4), 3, np.int64),
             "pose": np.zeros(6, np.float32),
+            "path": np.float32(4.0),
         }
         return {"rgb": rgb, "goal": goal, "labels": labels}
 

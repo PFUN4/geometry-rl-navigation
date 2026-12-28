@@ -8,7 +8,7 @@ from typing import List, Optional
 class Config:
     # what is being compared
     arm: str = "A"
-    teacher: str = "none"  # none | pose | depth | vggt
+    teacher: str = "none"  # none | pose | depth | path | vggt
     shuffle_targets: bool = False
     seed: int = 0
 
@@ -86,6 +86,8 @@ ARMS = {
     "B": dict(teacher="pose", shuffle_targets=False),
     "C": dict(teacher="depth", shuffle_targets=False),
     "D": dict(teacher="vggt", shuffle_targets=False),
+    # Optional. E and G are taken by the mirror and combined arms in the plan.
+    "H": dict(teacher="path", shuffle_targets=False),
     # F is the control for one teacher. In the main study set teacher to the best new arm.
     "F": dict(teacher="vggt", shuffle_targets=True),
 }

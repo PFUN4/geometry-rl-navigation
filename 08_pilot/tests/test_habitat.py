@@ -115,6 +115,25 @@ def test_depth_label_in_front_of_a_wall(rooms):
     e.close()
 
 
+def test_path_label_goes_around_the_wall(rooms):
+    from geonav.config import make_config
+
+    e = ImageNavEnv(make_config("H", gpu=-1, device="cpu"), rooms[:1], seed=0)
+    e.load_scene(rooms[0])
+    snap = e.sim.pathfinder.snap_point
+    start, goal = snap(np.float32([-1, 0, -3])), snap(np.float32([1, 0, -3]))
+    obs = e.reset(Episode(rooms[0], list(start), 0.0, list(goal), 0.0, e.geodesic(start, goal)))
+    # 2 m apart, but the wall between them ends at z = 0, so the walk is over 6 m.
+    assert 6.0 < obs["labels"]["path"] < 7.0
+    before = obs["labels"]["path"]
+    for _ in range(18):
+        obs = e.step(LEFT)[0]
+    assert abs(obs["labels"]["path"] - before) < 1e-3  # turning does not change it
+    after = e.step(FORWARD)[0]["labels"]["path"]
+    assert 0.15 < before - after <= 0.26
+    e.close()
+
+
 def test_random_episodes_respect_distance_and_scene_rotation(rooms, small):
     e = ImageNavEnv(small("A", episodes_per_scene=2), rooms, seed=1)
     e.max_distance = 3.0
@@ -168,7 +187,7 @@ def finished_runs(rooms, tmp_path_factory):
     commands = {
         f"{arm}_{seed}": ["train", "--arm", arm, "--seed", str(seed), "--scenes", str(scenes),
                           "--out", str(folder / f"{arm}_{seed}"), *small]
-        for seed, arms in enumerate(["ABCDF", "ADF"]) for arm in arms
+        for seed, arms in enumerate(["ABCDFH", "ADF"]) for arm in arms
     }  # fmt: skip
     run_all(list(commands.values()))
     return folder, commands
@@ -188,7 +207,7 @@ def test_every_arm_trains_evaluates_and_reports(finished_runs, rooms, capsys):
         assert low <= e["distance"] <= high
 
     policies = sorted(str(p) for p in folder.glob("*/policy_32.pt"))
-    assert len(policies) == 8
+    assert len(policies) == 9
     run_all([["evaluate", "--episodes", episodes, "--policy", *policies, "--num-envs", "3",
               "--device", "cpu", "--gpu", "-1"]])  # fmt: skip
     report.main([str(p) for p in folder.glob("*/eval_32.json")])

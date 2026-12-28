@@ -224,7 +224,13 @@ class Trainer:
                         raise FloatingPointError(f"loss is {loss.item()} at step {self.steps}")
                     self.optimizer.zero_grad(set_to_none=True)
                     loss.backward()
-                    log["grad_norm"] = nn.utils.clip_grad_norm_(self.parameters, cfg.max_grad_norm)
+                    # Clipped apart, so a large gradient in a teacher head cannot shrink the
+                    # policy's step.
+                    log["grad_norm"] = nn.utils.clip_grad_norm_(
+                        self.policy.parameters(), cfg.max_grad_norm
+                    )
+                    if self.teacher is not None:
+                        nn.utils.clip_grad_norm_(self.teacher.parameters(), cfg.max_grad_norm)
                     self.optimizer.step()
                     for k, v in log.items():
                         totals[k] += v.item()
