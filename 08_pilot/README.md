@@ -36,16 +36,26 @@ export PYTHONPATH=$PWD:$PWD/third_party/vggt
 bash scripts/check_machine.sh
 ```
 
-**3. Get the scenes.** Gibson needs a signed agreement, so request it early: follow the
-[Gibson steps for Habitat](https://github.com/facebookresearch/habitat-sim/blob/main/DATASETS.md).
-The training and test split comes from Habitat's
-[PointNav episodes for Gibson](https://github.com/facebookresearch/habitat-lab/blob/main/DATASETS.md).
+**3. Get the scenes.** The pilot uses [HM3D](https://github.com/matterport/habitat-matterport-3dresearch).
+Gibson was the first choice, but Stanford's licence form was closed when checked on 28 December 2026.
+
+1. Create a free Matterport account, open Settings, then Developer Tools, and request access under
+   "Habitat - Matterport 3D Research Dataset". It is for academic, non-commercial use.
+2. On the same page, create an API token. The secret is shown once. Never commit it or paste it in a
+   chat.
+3. Download the training and test buildings (27 GB and 3.3 GB) and list them:
 
 ```bash
-bash scripts/gibson_splits.sh /path/to/gibson /path/to/pointnav/gibson/v1
+read -rp "Token ID: " ID; read -rsp "Token secret: " SECRET; echo
+python -m habitat_sim.utils.datasets_download --username "$ID" --password "$SECRET" \
+  --uids hm3d_train_habitat_v0.2 hm3d_val_habitat_v0.2 --data-path data/
+bash scripts/hm3d_splits.sh data/scene_datasets/hm3d
 ```
 
-Any `.glb` scans work: `scenes/train.txt` and `scenes/val.txt` are lists with one path per line.
+To try the code first, `hm3d_minival_habitat_v0.2` is a 390 MB sample.
+
+If you do get Gibson, use `scripts/gibson_splits.sh` instead. Any `.glb` scans work:
+`scenes/train.txt` and `scenes/val.txt` are lists with one path per line.
 
 **4. Measure speed before anything else.** This prints steps per second for each arm, GPU memory,
 and the projected cost of the pilot in GPU-days.
@@ -63,6 +73,8 @@ bash scripts/run_pilot.sh
 To leave out path length, run `ARMS="A B C D F" bash scripts/run_pilot.sh`.
 
 It trains all arms, evaluates them on the same held-out episodes and prints the comparison table.
+The test uses 14 episodes per building and difficulty (4,200 in all if there are 100 buildings). For
+Gibson's 14 test buildings, set `PER_BIN=100` to get the same number.
 Continue to the main study only if a geometric arm beats A, C and F across seeds, or if the ranking
 of teachers is clear enough to be the finding.
 
@@ -109,4 +121,4 @@ python -m pytest tests
 ```
 
 They run without a GPU, using real habitat-sim on small generated rooms. VGGT's real code is tested
-with random weights. The GPU, the VGGT weights and the Gibson scenes are not covered.
+with random weights. The GPU, the VGGT weights and real scans are not covered.
