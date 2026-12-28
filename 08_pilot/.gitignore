@@ -1,0 +1,4 @@
+runs/
+scenes/
+third_party/
+.pytest_cache/

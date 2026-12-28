@@ -1,0 +1,102 @@
+"""The arms must differ in the teacher and in nothing else."""
+import pytest
+import torch
+
+from geonav.config import ARMS, make_config, parse_overrides
+from geonav.model import Policy
+from geonav.ppo import Trainer
+from geonav.teachers import TEACHERS, PoseTeacher, shuffle
+
+
+def test_arms_change_only_the_teacher():
+    base = vars(make_config("A"))
+    for arm in ARMS:
+        cfg = vars(make_config(arm))
+        assert {k for k in cfg if cfg[k] != base[k]} <= {"arm", "teacher", "shuffle_targets"}
+    with pytest.raises(ValueError):
+        make_config("A", teacher="depth")
+
+
+def test_command_line_overrides():
+    out = parse_overrides(["lr=1e-4", "amp=false", "total_steps=1e6", "vggt_layer=-2"])
+    assert out == {"lr": 1e-4, "amp": False, "total_steps": 1_000_000, "vggt_layer": -2}
+    for bad in ("nope=1", "amp=0", "lr"):
+        with pytest.raises(ValueError):
+            parse_overrides([bad])
+
+
+def test_same_seed_gives_same_start_and_same_first_rollout(small, cue_envs):
+    reference = None
+    for arm in ARMS:
+        cfg = small(arm)
+        t = Trainer(cfg, cue_envs(cfg))
+        weights = torch.cat([p.detach().flatten() for p in t.policy.parameters()])
+        t.begin()
+        now = (weights, t.collect()["action"])
+        if reference is None:
+            reference = now
+        assert torch.equal(now[0], reference[0]) and torch.equal(now[1], reference[1])
+
+
+@pytest.mark.parametrize("name", TEACHERS)
+def test_teacher_trains_the_encoder_but_not_the_rest_of_the_policy(small, cue_envs, name):
+    cfg = small({"pose": "B", "depth": "C", "vggt": "D"}[name])
+    t = Trainer(cfg, cue_envs(cfg))
+    t.begin()
+    batch = t.collect()
+    _, aux, _, _ = t.losses(batch, torch.arange(cfg.num_envs))
+    aux.backward()
+    for part, p in t.policy.named_parameters():
+        touched = p.grad is not None and p.grad.abs().sum() > 0
+        assert touched == part.startswith("encoder."), part
+
+
+@pytest.mark.parametrize("name", TEACHERS)
+def test_teacher_loss_falls_on_a_fixed_batch(small, name):
+    cfg = small({"pose": "B", "depth": "C", "vggt": "D"}[name])
+    torch.manual_seed(0)
+    policy = Policy(cfg)
+    encoder = policy.encoder
+    teacher = TEACHERS[name](cfg, encoder.map_channels, encoder.map_size)
+    rgb, goal = (torch.randint(0, 256, (8, 112, 112, 3), dtype=torch.uint8) for _ in range(2))
+    labels = {"depth": torch.rand(8, 28, 28), "pose": torch.rand(8, 6)}
+    targets = teacher.targets(rgb, goal, labels)
+    params = [*encoder.parameters(), *teacher.parameters()]
+    opt = torch.optim.Adam(params, 1e-3)
+    losses = []
+    for _ in range(30):
+        loss = teacher.loss(encoder(rgb, goal), targets)
+        opt.zero_grad()
+        loss.backward()
+        opt.step()
+        losses.append(loss.item())
+    assert losses[-1] < 0.85 * losses[0], losses
+
+
+def test_pose_error_counts_only_when_the_goal_is_visible(small):
+    cfg = small("B")
+    teacher = PoseTeacher(cfg, 8, 4)
+    fmap = torch.zeros(2, 8, 4, 4)
+    near, far = torch.zeros(2, 6), torch.zeros(2, 6)
+    far[:, :5] = 100.0
+    hidden_near, hidden_far = teacher.loss(fmap, {"pose": near}), teacher.loss(fmap, {"pose": far})
+    assert torch.equal(hidden_near, hidden_far)
+    far[0, 5] = 0.5
+    assert teacher.loss(fmap, {"pose": far}) > hidden_far + 100
+
+
+def test_shuffle_keeps_the_values_and_moves_every_frame():
+    g = torch.Generator().manual_seed(0)
+    x = {"a": torch.arange(50), "b": torch.arange(50) * 2}
+    out = shuffle(x, g)
+    assert sorted(out["a"].tolist()) == list(range(50))
+    assert (out["a"] != x["a"]).all()
+    assert torch.equal(out["b"], out["a"] * 2)
+
+
+def test_teacher_gradient_is_scaled_to_the_requested_ratio(small, cue_envs):
+    for arm in "BCDF":
+        cfg = small(arm, aux_grad_ratio=0.5, aux_max_weight=1e9)
+        t = Trainer(cfg, cue_envs(cfg))
+        t.begin()
+        assert abs(t.update(t.collect())["teacher_grad_ratio"] - 0.5) < 1e-4
