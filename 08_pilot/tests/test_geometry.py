@@ -1,7 +1,6 @@
 import numpy as np
 
-from geonav.env import shrink_depth
-from geonav.geometry import patch_points, relative_pose, visibility, yaw_rotation
+from geonav.geometry import patch_points, quantize_depth, relative_pose, visibility, yaw_rotation
 
 
 def test_pose_of_a_goal_straight_ahead_and_to_the_right():
@@ -43,10 +42,14 @@ def test_patch_points_round_trip():
     np.testing.assert_allclose(world @ yaw_rotation(0.7), p, atol=1e-12)
 
 
-def test_shrink_depth_ignores_holes_and_clips():
-    d = np.full((8, 8), 5.0)
-    d[:4, :4] = 0
-    d[0, 0] = 2.0
-    d[4:, 4:] = 50
-    out = shrink_depth(d, 2, 10.0)
-    np.testing.assert_allclose(out, [[0.2, 0.5], [0.5, 1.0]])
+def test_depth_classes_use_the_centre_and_mark_holes():
+    d = np.full((112, 112), 0.4)  # the border is ignored
+    d[28:84, 28:84] = 2.5
+    d[28:42, 28:42] = 0  # top left cell: no valid pixel
+    d[28:42, 42:56] = 0
+    d[30, 45] = 6.0  # next cell: one valid pixel decides
+    d[70:84, 70:84] = 50.0
+    out = quantize_depth(d)
+    assert out.shape == (4, 4)
+    assert out[0, 0] == -1 and out[0, 1] == 5 and out[3, 3] == 7
+    assert (out == 2).sum() == 13

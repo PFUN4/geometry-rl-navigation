@@ -65,3 +65,26 @@ def relative_pose(position, yaw, goal_position, goal_yaw) -> np.ndarray:
     t = yaw_rotation(yaw).T @ (np.asarray(goal_position) - np.asarray(position))
     d = goal_yaw - yaw
     return np.array([t[0], t[1], t[2], np.cos(d), np.sin(d)], dtype=np.float32)
+
+
+# Desai and Lee give eight bins "of roughly equal size (slightly emphasising near depths)" but not
+# the edges in the paper, so these edges, in metres, are ours.
+DEPTH_EDGES = np.array([1.0, 2.0, 3.0, 4.25, 5.5, 7.0, 8.5])
+DEPTH_GRID = 4
+
+
+def quantize_depth(depth: np.ndarray) -> np.ndarray:
+    """The depth target of Desai and Lee (WACV 2021): 4 x 4 cells, each one of 8 classes.
+
+    Keeps the central half of the image and averages the depth in each cell. Cells without any
+    valid pixel, which are holes in the scan, get class -1.
+    """
+    size = depth.shape[0]
+    if size % (2 * DEPTH_GRID):
+        raise ValueError(f"image size {size} must be a multiple of {2 * DEPTH_GRID}")
+    crop = depth[size // 4 : size // 4 + size // 2, size // 4 : size // 4 + size // 2]
+    k = len(crop) // DEPTH_GRID
+    cells = crop.reshape(DEPTH_GRID, k, DEPTH_GRID, k)
+    count = (cells > 0).sum(axis=(1, 3))
+    mean = cells.sum(axis=(1, 3)) / np.maximum(count, 1)
+    return np.where(count > 0, np.digitize(mean, DEPTH_EDGES), -1).astype(np.int64)

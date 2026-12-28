@@ -102,6 +102,19 @@ def test_visibility_label_at_the_goal_and_facing_away(env):
     assert obs["labels"]["pose"][5] < 0.05
 
 
+def test_depth_label_in_front_of_a_wall(rooms):
+    from geonav.config import make_config
+
+    e = ImageNavEnv(make_config("C", gpu=-1, device="cpu"), rooms[:1], seed=0)
+    # The outer wall's inner face is at x = -3.95. Looking along -x from x = -2.5 it is 1.45 m away.
+    e.load_scene(rooms[0])
+    y = e.sim.pathfinder.snap_point(np.float32([-2.5, 0, 0]))[1]
+    ep = Episode(rooms[0], [-2.5, y, 0], math.pi / 2, [-2.5, y, 2], 0.0, 2.0)
+    label = e.reset(ep)["labels"]["depth"]
+    assert (label == 1).all(), label
+    e.close()
+
+
 def test_random_episodes_respect_distance_and_scene_rotation(rooms, small):
     e = ImageNavEnv(small("A", episodes_per_scene=2), rooms, seed=1)
     e.max_distance = 3.0

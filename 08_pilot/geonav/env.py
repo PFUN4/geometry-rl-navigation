@@ -9,7 +9,7 @@ from typing import Dict, List, NamedTuple, Optional
 import numpy as np
 
 from .config import Config
-from .geometry import patch_points, relative_pose, visibility, yaw_rotation
+from .geometry import patch_points, quantize_depth, relative_pose, visibility, yaw_rotation
 
 STOP, FORWARD, LEFT, RIGHT = range(4)
 NUM_ACTIONS = 4
@@ -197,7 +197,7 @@ class ImageNavEnv:
         cfg = self.cfg
         labels = {}
         if cfg.teacher == "depth":
-            labels["depth"] = shrink_depth(view["depth"], cfg.depth_size, cfg.max_depth)
+            labels["depth"] = quantize_depth(view["depth"])
         elif cfg.teacher == "pose":
             position, yaw = self._pose()
             seen = visibility(
@@ -253,14 +253,3 @@ class ImageNavEnv:
             self.sim.close()
             self.sim = None
             self.scene = None
-
-
-def shrink_depth(depth: np.ndarray, size: int, max_depth: float) -> np.ndarray:
-    """Average depth per cell in units of max_depth. Cells with no valid pixel are 0."""
-    k = depth.shape[0] // size
-    if k * size != depth.shape[0]:
-        raise ValueError(f"depth size {size} must divide the image size {depth.shape[0]}")
-    blocks = depth.reshape(size, k, size, k)
-    valid = blocks > 0
-    total = np.where(valid, np.minimum(blocks, max_depth), 0).sum(axis=(1, 3))
-    return (total / np.maximum(valid.sum(axis=(1, 3)), 1) / max_depth).astype(np.float32)

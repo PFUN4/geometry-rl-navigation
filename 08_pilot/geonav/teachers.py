@@ -8,6 +8,7 @@ import torch.nn as nn
 import torch.nn.functional as F
 
 from .config import Config
+from .geometry import DEPTH_EDGES, DEPTH_GRID
 
 
 def _trunk(channels):
@@ -15,25 +16,28 @@ def _trunk(channels):
 
 
 class DepthTeacher(nn.Module):
-    """Predict a coarse depth image of the current view (the 2021 prior)."""
+    """Classify coarse depth, the best RGB task of Desai and Lee (WACV 2021).
+
+    The target and the cross-entropy loss are theirs. Their head also reads the GRU state. Ours
+    does not, because every teacher here must read the same visual features and nothing else.
+    """
 
     def __init__(self, cfg: Config, channels: int, map_size: int):
         super().__init__()
-        self.size = cfg.depth_size
-        self.trunk = _trunk(channels)
-        self.up = nn.Sequential(nn.Conv2d(256, 128, 3, 1, 1), nn.ReLU())
-        self.out = nn.Sequential(nn.Conv2d(128, 64, 3, 1, 1), nn.ReLU(), nn.Conv2d(64, 1, 1))
+        self.net = nn.Sequential(
+            _trunk(channels), nn.Flatten(), nn.Linear(256 * map_size**2, 256), nn.ReLU()
+        )
+        self.classes = len(DEPTH_EDGES) + 1
+        self.out = nn.Linear(256, self.classes * DEPTH_GRID**2)
 
     def targets(self, rgb, goal, labels):
         return {"depth": labels["depth"]}
 
     def loss(self, fmap, targets):
-        x = F.interpolate(self.trunk(fmap), size=self.size // 2, mode="bilinear")
-        x = F.interpolate(self.up(x), size=self.size, mode="bilinear")
-        prediction = self.out(x).squeeze(1).float()
-        target = targets["depth"]
-        valid = target > 0  # 0 marks holes in the scan
-        return ((prediction - target).abs() * valid).sum() / valid.sum().clamp(min=1)
+        logits = self.out(self.net(fmap)).float().view(-1, self.classes)
+        target = targets["depth"].reshape(-1)
+        total = F.cross_entropy(logits, target, ignore_index=-1, reduction="sum")
+        return total / (target >= 0).sum().clamp(min=1)
 
 
 class PoseTeacher(nn.Module):

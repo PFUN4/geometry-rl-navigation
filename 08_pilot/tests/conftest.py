@@ -66,7 +66,7 @@ class CueEnv:
         goal = np.zeros_like(rgb)
         goal[..., :] = [(255, 0, 0), (0, 255, 0), (0, 0, 255), (255, 255, 0)][self.answer]
         labels = {
-            "depth": np.full((28, 28), 0.5, np.float32),
+            "depth": np.full((4, 4), 3, np.int64),
             "pose": np.zeros(6, np.float32),
         }
         return {"rgb": rgb, "goal": goal, "labels": labels}

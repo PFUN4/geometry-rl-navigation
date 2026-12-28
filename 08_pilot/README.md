@@ -10,7 +10,7 @@ This folder does not use the thesis code in `02_code/`.
 |---|---|---|
 | A | PPO only | Baseline |
 | B | PPO + predict the goal's relative pose and visibility | Labels are free from the simulator |
-| C | PPO + predict depth | The 2021 prior, so the one to beat |
+| C | PPO + predict coarse depth classes | The 2021 prior, so the one to beat |
 | D | PPO + match VGGT features | Foundation-model teacher |
 | F | As D, but each frame gets another frame's target | Shows whether any gain comes from geometry |
 
@@ -80,6 +80,12 @@ of teachers is clear enough to be the finding.
 - **Network:** early-fusion ResNet9 with a two-layer GRU, written from the description in
   [Monaci et al.](https://arxiv.org/abs/2507.01667). It is not their code, so do not expect their
   exact numbers.
+- **Depth (arm C)** uses the target and loss of
+  [Desai and Lee](https://openaccess.thecvf.com/content/WACV2021/papers/Desai_Auxiliary_Tasks_for_Efficient_Learning_of_Point-Goal_Navigation_WACV_2021_paper.pdf):
+  the central half of the view, 4 x 4 cells, eight depth classes. Three things differ. Their head
+  also reads the GRU state, they supervise every frame, and they use a fixed loss weight of 1. Ours
+  follows the same rules as the other teachers instead. The paper does not list its bin edges, so
+  `DEPTH_EDGES` in `geonav/geometry.py` is our choice.
 - **PPO settings** (32 environments, 64 steps, learning rate 2.5e-4) are common Habitat defaults,
   not values tuned for this task.
 - **Short training:** goals start at up to 3 m and reach 10 m after 30% of training.

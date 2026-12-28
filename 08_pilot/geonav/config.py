@@ -63,8 +63,7 @@ class Config:
     aux_coef: float = 1.0
     aux_max_weight: float = 100.0
     visibility_threshold: float = 0.2
-    depth_size: int = 28
-    max_depth: float = 10.0
+    max_depth: float = 10.0  # goal pixels beyond this do not count towards visibility
     vggt_weights: str = "facebook/VGGT-1B"  # "random-debug" is an untrained stand-in for tests
     vggt_image_size: int = 224
     vggt_grid: int = 8
