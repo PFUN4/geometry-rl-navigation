@@ -1,0 +1,19 @@
+# micromamba create -f environment.yml   (or: conda env create -f environment.yml)
+# habitat-sim is pinned: 0.3.3 is the last version on the conda channel and needs Python 3.9.
+name: geonav
+channels:
+  - conda-forge
+  - aihabitat
+dependencies:
+  - python=3.9
+  - habitat-sim=0.3.3=*headless_linux*
+  - pytorch=2.7.*=cuda*
+  - torchvision
+  - numpy=1.26.*
+  - scipy
+  - einops
+  - huggingface_hub
+  - safetensors
+  - trimesh
+  - pytest
+  - git
