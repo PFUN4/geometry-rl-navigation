@@ -24,26 +24,35 @@ def interval(values, level=0.95):
 
 def load(paths) -> dict:
     """{(arm, teacher): {seed: run}}, refusing runs that cannot be compared."""
-    runs, setups = collections.defaultdict(dict), set()
+    runs, setups, loaded = collections.defaultdict(dict), set(), []
     for path in paths:
         with open(path) as f:
             run = json.load(f)
-        setups.add((run["steps"], run["episodes_file"], run["greedy"], len(run["results"])))
+        loaded.append((path, run))
+        setups.add(
+            (run["network"], run["steps"], run["episodes_file"], run["greedy"], len(run["results"]))
+        )
+    if len(setups) != 1:
+        raise ValueError(
+            f"runs differ in network, steps, episodes or action choice: {sorted(setups)}"
+        )
+    for path, run in loaded:
         key = run["arm"] + (f" ({run['teacher']})" if run["arm"] == "F" else "")
         if run["seed"] in runs[key]:
             raise ValueError(f"two results for arm {key} seed {run['seed']}: {path}")
         runs[key][run["seed"]] = run
-    if len(setups) != 1:
-        raise ValueError(f"runs differ in steps, episodes or action choice: {sorted(setups)}")
     return dict(sorted(runs.items()))
 
 
 def compare(runs, metric="success", group="all") -> list:
     value = lambda run: 100 * run["summary"][group][metric]
+    references = "AFCD"
     rows = []
     for a in runs:
         for b in runs:
-            if a[0] in "AF" or a == b or b[0] not in "ACF":
+            if b[0] not in references:
+                continue
+            if a[0] in references and references.index(a[0]) <= references.index(b[0]):
                 continue
             seeds = sorted(set(runs[a]) & set(runs[b]))
             if seeds:
@@ -58,8 +67,8 @@ def main(argv=None):
     runs = load(p.parse_args(argv).files)
 
     print("Mean over seeds, with 95% interval\n")
-    print("| Arm | Seeds | Success % | SPL % | Easy | Medium | Hard |")
-    print("|---|---|---|---|---|---|---|")
+    print("| Arm | Seeds | Success % | SPL % | Easy | Medium | Hard | Stop error | Heading error |")
+    print("|---|---|---|---|---|---|---|---|---|")
     for arm, by_seed in runs.items():
         cells = []
         for group, metric in [("all", "success"), ("all", "spl")]:
@@ -69,8 +78,12 @@ def main(argv=None):
             v = [100 * r["summary"][group]["success"] for r in by_seed.values()
                  if group in r["summary"]]  # fmt: skip
             cells.append(f"{np.mean(v):.1f}" if v else "-")
+        for key, unit in [("stop_error", "m"), ("heading_error", "deg")]:
+            v = [r["summary"]["all"][key] for r in by_seed.values() if key in r["summary"]["all"]]
+            cells.append(f"{np.mean(v):.2f} {unit}" if v else "-")
         print(f"| {arm} | {len(by_seed)} | " + " | ".join(cells) + " |")
 
+    print("\nStop and heading errors are averages over successful episodes only.")
     print("\nSuccess difference in points, paired by seed, with 95% interval\n")
     print("| Comparison | Seeds | Difference | Interval excludes 0 |")
     print("|---|---|---|---|")

@@ -1,15 +1,22 @@
 """Image-goal navigation in habitat-sim, without habitat-lab.
 
-The policy only ever receives `rgb` and `goal`. Everything under `labels` is privileged
-information for the teacher losses and never reaches the policy.
+The policy only ever receives `rgb` and `goal`. `labels()` returns privileged information for the
+teacher losses. It is a separate call, made only for the frames that a teacher supervises.
 """
 import math
 from typing import Dict, List, NamedTuple, Optional
 
 import numpy as np
 
-from .config import Config
-from .geometry import patch_points, quantize_depth, relative_pose, visibility, yaw_rotation
+from .config import LABELS, Config
+from .geometry import (
+    patch_points,
+    quantize_depth,
+    reach_cells,
+    relative_pose,
+    visibility,
+    yaw_rotation,
+)
 
 STOP, FORWARD, LEFT, RIGHT = range(4)
 NUM_ACTIONS = 4
@@ -37,7 +44,8 @@ class ImageNavEnv:
         self.cfg = cfg
         self.scenes = list(scenes)
         self.rng = np.random.default_rng(seed)
-        self.need_depth = cfg.teacher in ("depth", "pose")
+        self.wanted = LABELS[cfg.teacher]
+        self.need_depth = bool({"depth", "pose"} & set(self.wanted))
         self.max_distance = cfg.max_start_distance
         self.sim = None
         self.scene: Optional[str] = None
@@ -175,7 +183,7 @@ class ImageNavEnv:
         cfg = self.cfg
         view = self._place(episode.goal, episode.goal_yaw)
         self.goal_image = view["rgb"][..., :3].copy()
-        if cfg.teacher == "pose":
+        if "pose" in self.wanted:
             points = patch_points(view["depth"], cfg.hfov, 16, cfg.max_depth)
             self.goal_points = points @ yaw_rotation(episode.goal_yaw).T + self._camera(
                 np.asarray(episode.goal, dtype=np.float64)
@@ -194,20 +202,37 @@ class ImageNavEnv:
         return position + np.array([0.0, self.cfg.camera_height, 0.0])
 
     def _observation(self, view) -> dict:
-        cfg = self.cfg
-        labels = {}
-        if cfg.teacher == "depth":
-            labels["depth"] = quantize_depth(view["depth"])
-        elif cfg.teacher == "pose":
-            position, yaw = self._pose()
+        self.view = view
+        return {"rgb": view["rgb"][..., :3].copy(), "goal": self.goal_image}
+
+    def labels(self) -> dict:
+        """The teacher's labels for the observation that was returned last."""
+        out = {}
+        position, yaw = self._pose()
+        if "depth" in self.wanted:
+            out["depth"] = quantize_depth(self.view["depth"])
+        if "pose" in self.wanted:
             seen = visibility(
-                self.goal_points, self._camera(position), yaw, view["depth"], cfg.hfov
+                self.goal_points, self._camera(position), yaw, self.view["depth"], self.cfg.hfov
             )
             pose = relative_pose(position, yaw, self.episode.goal, self.episode.goal_yaw)
-            labels["pose"] = np.append(pose, np.float32(seen))
-        elif cfg.teacher == "path":
-            labels["path"] = np.float32(self.distance)
-        return {"rgb": view["rgb"][..., :3].copy(), "goal": self.goal_image, "labels": labels}
+            out["pose"] = np.append(pose, np.float32(seen))
+        if "reach" in self.wanted:
+            out["reach"] = self._reachable(position, yaw)
+        if "path" in self.wanted:
+            out["path"] = np.float32(self.distance)
+        return out
+
+    def _reachable(self, position, yaw) -> np.ndarray:
+        """1 where a cell's centre is floor that the agent can walk to within cfg.reach_walk."""
+        finder = self.sim.pathfinder
+        cells = reach_cells(position, yaw)
+        out = np.zeros(cells.shape[:2], dtype=np.float32)
+        for i in np.ndindex(out.shape):
+            # The height margin accepts a step or a ramp, but not the floor below.
+            if finder.is_navigable(cells[i].astype(np.float32), 0.5):
+                out[i] = self.geodesic(position, cells[i]) <= self.cfg.reach_walk
+        return out
 
     def step(self, action: int):
         """Returns observation, reward, done, info. The caller resets after done."""
@@ -236,6 +261,8 @@ class ImageNavEnv:
         info = {}
         if done:
             best = self.episode.distance
+            position, yaw = self._pose()
+            turn = self.episode.goal_yaw - yaw
             info = dict(
                 scene=self.episode.scene,
                 difficulty=self.episode.difficulty,
@@ -243,6 +270,9 @@ class ImageNavEnv:
                 spl=float(success) * best / max(best, self.path_length, 1e-6),
                 start_distance=best,
                 final_distance=self.distance,
+                # How precisely it arrived: straight-line metres and degrees from the goal photo.
+                stop_error=float(np.linalg.norm(position - np.asarray(self.episode.goal))),
+                heading_error=abs(math.degrees(math.atan2(math.sin(turn), math.cos(turn)))),
                 path_length=self.path_length,
                 steps=self.steps,
                 collisions=self.collisions,

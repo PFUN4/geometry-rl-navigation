@@ -1,9 +1,10 @@
-"""python -m geonav {train,episodes,evaluate,report,benchmark} --help
+"""python -m geonav {probe,train,episodes,evaluate,report,benchmark} --help
 
 Keep this file free of imports at the top: simulator workers would otherwise load torch too.
 """
 
 COMMANDS = {
+    "probe": "geonav.probe",
     "train": "geonav.train",
     "episodes": "geonav.evaluate",
     "evaluate": "geonav.evaluate",

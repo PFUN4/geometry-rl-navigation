@@ -10,7 +10,7 @@ from geonav.config import make_config  # noqa: E402
 
 SMALL = dict(
     device="cpu", gpu=-1, num_envs=2, rollout=8, aux_frames=4, minibatches=2, base_channels=16,
-    vggt_weights="random-debug", amp=False,
+    vggt_weights="random-debug", dune_weights="random-debug", fusion_dim=48, amp=False,
 )  # fmt: skip
 
 
@@ -54,7 +54,10 @@ def rooms(tmp_path_factory):
 
 
 class CueEnv:
-    """No simulator: the goal image's colour says which of the four actions pays 1."""
+    """No simulator: the goal photo's colour says which of the four actions pays 1.
+
+    As in Habitat, the goal photo stays the same until the episode ends. The view shows the time.
+    """
 
     def __init__(self, seed, size=112, length=8):
         self.rng = np.random.default_rng(seed)
@@ -62,15 +65,18 @@ class CueEnv:
         self.max_distance = 0.0
 
     def _obs(self):
-        rgb = np.full((self.size, self.size, 3), 128, np.uint8)
+        rgb = np.full((self.size, self.size, 3), 100 + self.t, np.uint8)
         goal = np.zeros_like(rgb)
         goal[..., :] = [(255, 0, 0), (0, 255, 0), (0, 0, 255), (255, 255, 0)][self.answer]
-        labels = {
+        return {"rgb": rgb, "goal": goal}
+
+    def labels(self):
+        return {
             "depth": np.full((4, 4), 3, np.int64),
             "pose": np.zeros(6, np.float32),
-            "path": np.float32(4.0),
+            "reach": np.eye(8, dtype=np.float32),
+            "path": np.float32(10 * self.answer + self.t),
         }
-        return {"rgb": rgb, "goal": goal, "labels": labels}
 
     def reset(self):
         self.t, self.total = 0, 0.0
@@ -85,7 +91,6 @@ class CueEnv:
         if done:
             info = dict(success=self.total / self.length, spl=0.0, steps=self.t,
                         final_distance=0.0, episode_return=self.total)  # fmt: skip
-        self.answer = int(self.rng.integers(4))
         return self._obs(), reward, done, info
 
     def close(self):

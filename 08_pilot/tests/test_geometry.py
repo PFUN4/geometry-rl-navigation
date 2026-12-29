@@ -1,6 +1,13 @@
 import numpy as np
 
-from geonav.geometry import patch_points, quantize_depth, relative_pose, visibility, yaw_rotation
+from geonav.geometry import (
+    patch_points,
+    quantize_depth,
+    reach_cells,
+    relative_pose,
+    visibility,
+    yaw_rotation,
+)
 
 
 def test_pose_of_a_goal_straight_ahead_and_to_the_right():
@@ -53,3 +60,11 @@ def test_depth_classes_use_the_centre_and_mark_holes():
     assert out.shape == (4, 4)
     assert out[0, 0] == -1 and out[0, 1] == 5 and out[3, 3] == 7
     assert (out == 2).sum() == 13
+
+
+def test_reach_cells_start_near_left_and_turn_with_the_agent():
+    cells = reach_cells([1, 0, 2], 0.0)  # looking along -z
+    np.testing.assert_allclose(cells[0, 0], [1 - 1.75, 0, 2 - 0.25])
+    np.testing.assert_allclose(cells[7, 7], [1 + 1.75, 0, 2 - 3.75])
+    turned = reach_cells([1, 0, 2], np.pi / 2)  # looking along -x, so left is +z
+    np.testing.assert_allclose(turned[0, 0], [1 - 0.25, 0, 2 + 1.75], atol=1e-9)

@@ -8,7 +8,7 @@ from typing import List, Optional
 class Config:
     # what is being compared
     arm: str = "A"
-    teacher: str = "none"  # none | pose | depth | path | vggt
+    teacher: str = "none"  # none | depth | vggt | route | pose | reach | path
     shuffle_targets: bool = False
     seed: int = 0
 
@@ -33,11 +33,16 @@ class Config:
     slack: float = 0.01
 
     # network
+    network: str = "resnet"  # resnet: from scratch | dune: frozen DUNE encoder
     base_channels: int = 64
     feature_dim: int = 128
     hidden_dim: int = 128
     gru_layers: int = 2
     action_embedding: int = 32
+    dune_weights: str = "weights/dune_vitsmall14_336.pth"  # "random-debug" is for tests
+    fusion_dim: int = 192  # the trainable layers that compare the view with the goal
+    fusion_blocks: int = 2
+    fusion_heads: int = 6
 
     # PPO
     total_steps: int = 10_000_000
@@ -58,12 +63,14 @@ class Config:
     aux_frames: int = 8  # supervised frames per environment per rollout
     # The teacher loss is rescaled so that its gradient at the shared feature map is this
     # fraction of the PPO gradient there. Teachers with different loss units then push the
-    # encoder equally hard. 0 turns this off and uses aux_coef as a fixed weight.
+    # encoder equally hard. A teacher with several parts gives each part an equal share.
+    # 0 turns this off and uses aux_coef as a fixed weight.
     aux_grad_ratio: float = 0.5
     aux_coef: float = 1.0
     aux_max_weight: float = 100.0
     visibility_threshold: float = 0.2
     max_depth: float = 10.0  # goal pixels beyond this do not count towards visibility
+    reach_walk: float = 6.0  # floor counts as reachable within this walking distance, in metres
     vggt_weights: str = "facebook/VGGT-1B"  # "random-debug" is an untrained stand-in for tests
     vggt_image_size: int = 224
     vggt_grid: int = 8
@@ -83,13 +90,28 @@ class Config:
 # The only differences between arms. tests/test_arms.py enforces this.
 ARMS = {
     "A": dict(teacher="none", shuffle_targets=False),
-    "B": dict(teacher="pose", shuffle_targets=False),
+    # Surface geometry
     "C": dict(teacher="depth", shuffle_targets=False),
     "D": dict(teacher="vggt", shuffle_targets=False),
-    # Optional. E and G are taken by the mirror and combined arms in the plan.
+    # Route geometry: the proposed teacher, then each of its parts alone
+    "R": dict(teacher="route", shuffle_targets=False),
+    "B": dict(teacher="pose", shuffle_targets=False),
+    "N": dict(teacher="reach", shuffle_targets=False),
     "H": dict(teacher="path", shuffle_targets=False),
-    # F is the control for one teacher. In the main study set teacher to the best new arm.
-    "F": dict(teacher="vggt", shuffle_targets=True),
+    # The control: the same teacher with every target moved to another frame
+    "F": dict(teacher="route", shuffle_targets=True),
+}
+
+# What the simulator has to work out for each teacher. VGGT makes its own targets from the images.
+LABELS = {
+    "none": (),
+    "vggt": (),
+    "depth": ("depth",),
+    "pose": ("pose",),
+    "reach": ("reach",),
+    "path": ("path",),
+    "route": ("pose", "reach", "path"),
+    "probe": ("depth", "pose", "reach", "path"),  # not a teacher, see probe.py
 }
 
 
@@ -102,6 +124,8 @@ def make_config(arm: str, control_teacher: Optional[str] = None, **overrides) ->
         if arm != "F":
             raise ValueError("control_teacher applies to arm F only")
         settings["teacher"] = control_teacher
+    if overrides.get("network") == "dune":
+        overrides.setdefault("image_size", 224)  # 16 x 16 patches of 14 pixels
     return Config(arm=arm, **settings, **overrides)
 
 

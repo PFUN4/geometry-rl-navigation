@@ -60,7 +60,7 @@ class Trainer:
         self.steps = 0
         self.updates = 0
         self.seconds = 0.0
-        self.aux_weight = None
+        self.aux_weight = {}
         self.recent = collections.deque(maxlen=200)
         self.timer = collections.Counter()
 
@@ -78,9 +78,21 @@ class Trainer:
         enabled = self.cfg.amp and self.device.type == "cuda"
         return torch.autocast(self.device.type, dtype=torch.bfloat16, enabled=enabled)
 
-    def _tensors(self, obs):
+    @torch.no_grad()
+    def _observe(self, obs, fresh):
+        """Images, and what the frozen part of the network makes of them.
+
+        The goal photo is processed only when an episode starts, because it does not change.
+        """
         put = lambda x: torch.from_numpy(x).to(self.device, non_blocking=True)
-        return put(obs["rgb"]), put(obs["goal"]), {k: put(v) for k, v in obs["labels"].items()}
+        self.rgb, self.goal = put(obs["rgb"]), put(obs["goal"])
+        with self.clock("policy"):
+            self.view = self.policy.look(self.rgb)
+            if fresh.all():
+                self.goal_view = self.policy.look(self.goal)
+            elif fresh.any():
+                self.goal_view = self.goal_view.clone()  # earlier steps still point at the old one
+                self.goal_view[fresh] = self.policy.look(self.goal[fresh])
 
     def curriculum_distance(self) -> float:
         cfg = self.cfg
@@ -93,21 +105,29 @@ class Trainer:
         """Start fresh episodes. Called once per process, also after a resume."""
         n = self.cfg.num_envs
         self.envs.call("max_distance", self.curriculum_distance())
-        self.obs = self._tensors(self.envs.reset())
         self.previous = torch.zeros(n, dtype=torch.long, device=self.device)
         self.start = torch.ones(n, dtype=torch.bool, device=self.device)
+        self._observe(self.envs.reset(), self.start)
         self.hidden = self.policy.initial_state(n, self.device)
 
     @torch.no_grad()
     def collect(self) -> dict:
         self.envs.call("max_distance", self.curriculum_distance())
-        rows, labels = collections.defaultdict(list), collections.defaultdict(list)
+        rows, labels = collections.defaultdict(list), {}
         first_hidden = self.hidden
-        for _ in range(self.cfg.rollout):
-            rgb, goal, label = self.obs
+        if self.teacher is not None:
+            frames, asked = self._choose_frames()
+        for t in range(self.cfg.rollout):
+            if self.teacher is not None:
+                with self.clock("labels"):
+                    found = self.envs.labels(asked[t])
+                labels.update({(t, i): x for i, x in zip(asked[t], found)})
+                rows["rgb"].append(self.rgb)
+                rows["photo"].append(self.goal)
+            view, goal = self.view, self.goal_view
             with self.clock("policy"), self.autocast():
-                logits, value, self.hidden, _ = self.policy(
-                    rgb[None], goal[None], self.previous[None], self.start[None], self.hidden
+                logits, value, self.hidden, *_ = self.policy(
+                    view[None], goal[None], self.previous[None], self.start[None], self.hidden
                 )
                 logp = logits[0].log_softmax(-1)
                 action = torch.multinomial(logp.exp(), 1, generator=self.action_rng)
@@ -115,24 +135,22 @@ class Trainer:
                 action = action.squeeze(1)
             with self.clock("simulator"):
                 obs, reward, done, infos = self.envs.step(action.cpu().numpy())
-            step = dict(rgb=rgb, goal=goal, previous=self.previous, start=self.start,
+            step = dict(view=view, goal=goal, previous=self.previous, start=self.start,
                         action=action, logp=chosen, value=value[0])  # fmt: skip
             for k, v in step.items():
                 rows[k].append(v)
-            for k, v in label.items():
-                labels[k].append(v)
             done = torch.from_numpy(done).to(self.device)
             rows["reward"].append(torch.from_numpy(reward).to(self.device))
             rows["done"].append(done)
-            self.obs = self._tensors(obs)
+            self._observe(obs, done)
             self.start = done
             self.previous = (action + 1) * ~done
             self.recent.extend(i for i in infos if i)
         with self.autocast():
-            rgb, goal, _ = self.obs
             last_value = self.policy(
-                rgb[None], goal[None], self.previous[None], self.start[None], self.hidden
-            )[1][0]
+                self.view[None], self.goal_view[None], self.previous[None], self.start[None],
+                self.hidden,
+            )[1][0]  # fmt: skip
 
         batch = {k: torch.stack(v) for k, v in rows.items()}
         batch["hidden"] = first_hidden
@@ -143,19 +161,31 @@ class Trainer:
         batch["return"] = batch["advantage"] + batch["value"]
         if self.teacher is not None:
             with self.clock("teacher"):
-                self._add_targets(batch, {k: torch.stack(v) for k, v in labels.items()})
+                self._add_targets(batch, frames, labels)
         self.steps += self.cfg.rollout * self.cfg.num_envs
         return batch
 
-    def _add_targets(self, batch, labels):
-        """Choose the supervised frames and compute their targets once per rollout."""
+    def _choose_frames(self):
+        """The frames to supervise, [K, N], and for every step the environments to ask."""
         T, N, K = self.cfg.rollout, self.cfg.num_envs, self.cfg.aux_frames
-        frames = torch.rand(T, N, generator=self.teacher_rng).argsort(0)[:K].to(self.device)
+        frames = torch.rand(T, N, generator=self.teacher_rng).argsort(0)[:K]
+        asked = [[] for _ in range(T)]
+        for row in frames.tolist():
+            for i, t in enumerate(row):
+                asked[t].append(i)
+        return frames, asked
+
+    def _add_targets(self, batch, frames, labels):
+        """Compute the targets of the supervised frames once per rollout."""
+        K, N = frames.shape
+        rows = [labels[t, i] for row in frames.tolist() for i, t in enumerate(row)]
+        labels = {
+            k: torch.from_numpy(np.stack([r[k] for r in rows])).to(self.device) for k in rows[0]
+        }
+        frames = frames.to(self.device)
         env = torch.arange(N, device=self.device)
         pick = lambda x: x[frames, env].flatten(0, 1)
-        targets = self.teacher.targets(
-            pick(batch["rgb"]), pick(batch["goal"]), {k: pick(v) for k, v in labels.items()}
-        )
+        targets = self.teacher.targets(pick(batch.pop("rgb")), pick(batch.pop("photo")), labels)
         if self.cfg.shuffle_targets:
             targets = shuffle(targets, self.teacher_rng)
         batch["frames"] = frames
@@ -164,19 +194,19 @@ class Trainer:
     # ------------------------------------------------------------------ update
 
     def losses(self, batch, envs):
-        """PPO loss, teacher loss (or None), the feature map, and numbers for the log."""
+        """PPO loss, the teacher's losses by name, the feature map, and numbers for the log."""
         cfg = self.cfg
         get = lambda k: batch[k][:, envs]
         with self.autocast():
-            logits, value, _, fmap = self.policy(
-                get("rgb"), get("goal"), get("previous"), get("start"), batch["hidden"][:, envs]
+            logits, value, _, fmap, memory = self.policy(
+                get("view"), get("goal"), get("previous"), get("start"), batch["hidden"][:, envs]
             )
-            aux = None
+            aux = {}
             if self.teacher is not None:
                 column = torch.arange(len(envs), device=self.device)
-                chosen = fmap[batch["frames"][:, envs], column].flatten(0, 1)
+                pick = lambda x: x[batch["frames"][:, envs], column].flatten(0, 1)
                 targets = {k: v[:, envs].flatten(0, 1) for k, v in batch["targets"].items()}
-                aux = self.teacher.loss(chosen, targets)
+                aux = self.teacher.loss(pick(fmap), pick(memory), targets)
 
         logp_all = logits.log_softmax(-1)
         logp = logp_all.gather(-1, get("action")[..., None]).squeeze(-1)
@@ -194,16 +224,28 @@ class Trainer:
         return ppo, aux, fmap, log
 
     def _balance(self, ppo, aux, fmap) -> float:
-        """Set the teacher weight from the two gradients at the shared feature map."""
-        norm = lambda loss: torch.autograd.grad(loss, fmap, retain_graph=True)[0].float().norm()
-        g_ppo, g_aux = norm(ppo).item(), norm(aux).item()
-        if self.cfg.aux_grad_ratio > 0 and g_aux > 0:
-            wanted = min(self.cfg.aux_grad_ratio * g_ppo / g_aux, self.cfg.aux_max_weight)
-            old = self.aux_weight
-            self.aux_weight = wanted if old is None else 0.9 * old + 0.1 * wanted
-        elif self.aux_weight is None:
-            self.aux_weight = self.cfg.aux_coef
-        return self.aux_weight * g_aux / max(g_ppo, 1e-12)
+        """Set the weight of each teacher part from the gradients at the shared feature map.
+
+        The parts push equally hard, and together they reach aux_grad_ratio of the PPO gradient.
+        Returns the ratio that the current weights give.
+        """
+        cfg = self.cfg
+        grad = lambda loss: torch.autograd.grad(loss, fmap, retain_graph=True)[0].float()
+        g_ppo = grad(ppo).norm().item()
+        g_aux = {k: grad(loss) for k, loss in aux.items()}
+        sizes = {k: g.norm().item() for k, g in g_aux.items()}
+        combined = lambda weights: sum(weights[k] * g for k, g in g_aux.items()).norm().item()
+        if cfg.aux_grad_ratio > 0 and any(sizes.values()):
+            wanted = {k: 1 / size if size > 0 else 0.0 for k, size in sizes.items()}
+            scale = cfg.aux_grad_ratio * g_ppo / max(combined(wanted), 1e-12)
+            for k, size in sizes.items():
+                if size > 0:  # a part without any gradient now keeps its weight
+                    new = min(scale * wanted[k], cfg.aux_max_weight)
+                    old = self.aux_weight.get(k)
+                    self.aux_weight[k] = new if old is None else 0.9 * old + 0.1 * new
+        for k in aux:
+            self.aux_weight.setdefault(k, cfg.aux_coef)
+        return combined(self.aux_weight) / max(g_ppo, 1e-12)
 
     def update(self, batch) -> dict:
         cfg = self.cfg
@@ -215,11 +257,11 @@ class Trainer:
                 for envs in order.chunk(cfg.minibatches):
                     ppo, aux, fmap, log = self.losses(batch, envs)
                     loss = ppo
-                    if aux is not None:
+                    if aux:
                         if ratio is None:
                             ratio = self._balance(ppo, aux, fmap)
-                        loss = ppo + self.aux_weight * aux
-                        log["teacher_loss"] = aux
+                        loss = ppo + sum(self.aux_weight[k] * x for k, x in aux.items())
+                        log.update({f"teacher_loss_{k}": x for k, x in aux.items()})
                     if not torch.isfinite(loss):
                         raise FloatingPointError(f"loss is {loss.item()} at step {self.steps}")
                     self.optimizer.zero_grad(set_to_none=True)
@@ -238,7 +280,8 @@ class Trainer:
         self.updates += 1
         out = {k: v / count for k, v in totals.items()}
         if ratio is not None:
-            out.update(teacher_weight=self.aux_weight, teacher_grad_ratio=ratio)
+            out.update({f"teacher_weight_{k}": w for k, w in self.aux_weight.items()})
+            out["teacher_grad_ratio"] = ratio
         return out
 
     # ------------------------------------------------------------------ run
@@ -252,7 +295,7 @@ class Trainer:
             steps=self.steps,
             updates=self.updates,
             seconds=self.seconds,
-            aux_weight=self.aux_weight,
+            aux_weight=dict(self.aux_weight),
             recent=list(self.recent),
             rng=[g.get_state() for g in (self.action_rng, self.batch_rng, self.teacher_rng)],
         )
@@ -260,6 +303,11 @@ class Trainer:
     def load(self, state: dict):
         # Where a run happens may change between jobs. What it computes may not.
         free = {"out", "gpu", "device", "save_every", "log_every", "vggt_batch"}
+        # A finished run may be made longer once its goals are at full distance, because the
+        # length only matters to the curriculum.
+        longest = max(self.cfg.total_steps, state["config"]["total_steps"])
+        if state["steps"] >= self.cfg.curriculum_fraction * longest:
+            free.add("total_steps")
         ours = vars(self.cfg)
         changed = [k for k in ours if k not in free and ours[k] != state["config"].get(k)]
         if changed:

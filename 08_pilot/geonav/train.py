@@ -12,6 +12,7 @@ import torch
 from .config import ARMS, Config, make_config, parse_overrides
 from .env import ImageNavEnv
 from .ppo import Trainer
+from .teachers import TEACHERS
 from .vec import VecEnv
 
 
@@ -41,8 +42,8 @@ def main(argv=None):
     p.add_argument("--seed", type=int, required=True)
     p.add_argument("--scenes", required=True, help="text file with one .glb path per line")
     p.add_argument("--out", required=True)
-    p.add_argument("--control-teacher", choices=["pose", "depth", "path", "vggt"],
-                   help="arm F only: which teacher to shuffle (default vggt)")  # fmt: skip
+    p.add_argument("--control-teacher", choices=sorted(TEACHERS),
+                   help="arm F only: which teacher to shuffle (default route)")  # fmt: skip
     p.add_argument("overrides", nargs="*", help="settings from geonav/config.py, e.g. num_envs=16")
     a = p.parse_args(argv)
 

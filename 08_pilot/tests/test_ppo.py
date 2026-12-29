@@ -1,3 +1,4 @@
+import pytest
 import torch
 
 from geonav.model import Policy
@@ -15,42 +16,47 @@ def test_gae_against_hand_computed_values():
     torch.testing.assert_close(adv[:, 0], torch.tensor([d0 + 0.72 * d1, d1, d2]))
 
 
-def test_sequence_matches_step_by_step_with_resets(small):
+@pytest.mark.parametrize("network", ["resnet", "dune"])
+def test_sequence_matches_step_by_step_with_resets(small, network):
     """The update must see the same hidden states as the rollout did."""
-    cfg = small()
+    cfg = small(network=network, image_size=112)
     torch.manual_seed(0)
     policy = Policy(cfg)
     T, N = 6, 3
-    rgb, goal = (torch.randint(0, 256, (T, N, 112, 112, 3), dtype=torch.uint8) for _ in range(2))
+    images = (torch.randint(0, 256, (T * N, 112, 112, 3), dtype=torch.uint8) for _ in range(2))
+    rgb, goal = (policy.look(x).unflatten(0, (T, N)) for x in images)
     prev = torch.randint(0, 5, (T, N))
     start = torch.zeros(T, N, dtype=torch.bool)
     start[2, 1] = start[4, 0] = start[0, 2] = True
     h0 = torch.randn(cfg.gru_layers, N, cfg.hidden_dim)
     with torch.no_grad():
-        logits, values, last, _ = policy(rgb, goal, prev, start, h0)
+        logits, values, last, *_ = policy(rgb, goal, prev, start, h0)
         h, steps = h0, []
         for t in range(T):
-            one, v, h, _ = policy(rgb[t][None], goal[t][None], prev[t][None], start[t][None], h)
+            one, v, h, *_ = policy(rgb[t][None], goal[t][None], prev[t][None], start[t][None], h)
             steps.append(one[0])
     torch.testing.assert_close(logits, torch.stack(steps), atol=1e-5, rtol=1e-4)
     torch.testing.assert_close(last, h, atol=1e-5, rtol=1e-4)
 
 
-def test_first_pass_reproduces_rollout_probabilities(small, cue_envs):
-    cfg = small("A", rollout=12)  # episodes last 8 steps, so there is a restart inside
+@pytest.mark.parametrize("network", ["resnet", "dune"])
+def test_first_pass_reproduces_rollout_probabilities(small, cue_envs, network):
+    cfg = small("A", network=network, rollout=12)  # episodes last 8 steps, so there is a restart inside
     t = Trainer(cfg, cue_envs(cfg))
     t.begin()
     t.collect()
     batch = t.collect()  # starts from a hidden state that is not zero
     logits = t.policy(
-        batch["rgb"], batch["goal"], batch["previous"], batch["start"], batch["hidden"]
+        batch["view"], batch["goal"], batch["previous"], batch["start"], batch["hidden"]
     )[0]
     logp = logits.log_softmax(-1).gather(-1, batch["action"][..., None]).squeeze(-1)
     torch.testing.assert_close(logp, batch["logp"], atol=1e-5, rtol=1e-4)
 
 
-def test_ppo_learns_the_cue_task(small, cue_envs):
-    cfg = small("A", num_envs=16, rollout=16, total_steps=1, lr=1e-3, image_size=32)
+@pytest.mark.parametrize("network,size", [("resnet", 32), ("dune", 28)])
+def test_ppo_learns_the_cue_task(small, cue_envs, network, size):
+    cfg = small("A", network=network, num_envs=16, rollout=16, total_steps=1, lr=1e-3,
+                image_size=size)  # fmt: skip
     t = Trainer(cfg, cue_envs(cfg))
     t.begin()
     for _ in range(40):
@@ -96,3 +102,24 @@ def test_deployed_checkpoint_has_no_teacher(small, cue_envs, tmp_path):
     saved = torch.load(files[0], weights_only=True)
     assert set(saved) == {"config", "policy", "steps"}
     assert set(saved["policy"]) == set(Policy(cfg).state_dict())
+
+
+def test_a_finished_run_can_be_made_longer(small, cue_envs):
+    cfg = small("A", total_steps=100)
+    t = Trainer(cfg, cue_envs(cfg))
+    state = {**t.state(), "steps": 100}
+    Trainer(small("A", total_steps=300), cue_envs(cfg)).load(state)
+    # Here the longer run would still be on short goals, so it is a different training schedule.
+    with pytest.raises(ValueError, match="total_steps"):
+        Trainer(small("A", total_steps=400), cue_envs(cfg)).load(state)
+
+
+def test_the_goal_photo_follows_each_new_episode(small, cue_envs):
+    cfg = small("A", network="dune", rollout=12)
+    t = Trainer(cfg, cue_envs(cfg))
+    t.begin()
+    batch = t.collect()  # episodes last 8 steps, so there is a restart inside
+    goals = batch["goal"]
+    same = (goals[1:] == goals[:-1]).flatten(2).all(-1)
+    assert same[~batch["start"][1:]].all()
+    torch.testing.assert_close(t.goal_view, t.policy.look(t.goal))

@@ -7,11 +7,7 @@ import numpy as np
 
 
 def stack(observations: List[dict]) -> dict:
-    out = {k: np.stack([o[k] for o in observations]) for k in ("rgb", "goal")}
-    out["labels"] = {
-        k: np.stack([o["labels"][k] for o in observations]) for k in observations[0]["labels"]
-    }
-    return out
+    return {k: np.stack([o[k] for o in observations]) for k in ("rgb", "goal")}
 
 
 def _handle(env, command, data):
@@ -91,6 +87,12 @@ class VecEnv:
 
     def reset(self) -> dict:
         return stack(self.call("reset"))
+
+    def labels(self, chosen) -> list:
+        """Teacher labels of the current observation, for the chosen environments only."""
+        for i in chosen:
+            self.send(i, "labels")
+        return [self.receive(i) for i in chosen]
 
     def step(self, actions):
         for i, a in enumerate(actions):

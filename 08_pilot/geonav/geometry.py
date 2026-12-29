@@ -88,3 +88,16 @@ def quantize_depth(depth: np.ndarray) -> np.ndarray:
     count = (cells > 0).sum(axis=(1, 3))
     mean = cells.sum(axis=(1, 3)) / np.maximum(count, 1)
     return np.where(count > 0, np.digitize(mean, DEPTH_EDGES), -1).astype(np.int64)
+
+
+# The reachable-floor label: 8 x 8 cells of 0.5 m, 4 m wide and 4 m deep, in front of the agent.
+REACH_GRID = 8
+REACH_CELL = 0.5
+
+
+def reach_cells(position, yaw: float) -> np.ndarray:
+    """World positions of the cell centres. Row 0 is nearest and column 0 is on the left."""
+    steps = (np.arange(REACH_GRID) + 0.5) * REACH_CELL
+    forward, right = np.meshgrid(steps, steps - REACH_GRID * REACH_CELL / 2, indexing="ij")
+    local = np.stack([right, np.zeros_like(right), -forward], axis=-1)
+    return local @ yaw_rotation(yaw).T + np.asarray(position)

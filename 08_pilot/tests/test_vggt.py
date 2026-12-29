@@ -11,7 +11,8 @@ def test_backbone_returns_the_patch_grid_of_the_current_view(small, monkeypatch)
     from vggt.models.aggregator import Aggregator
     from vggt.models.vggt import VGGT
 
-    from geonav.teachers import TEACHERS, VGGTBackbone
+    from geonav.backbones import VGGTBackbone
+    from geonav.teachers import TEACHERS
 
     torch.manual_seed(0)
     model = types.SimpleNamespace(aggregator=Aggregator(depth=2, cached_layer_indices=(1,)))
@@ -29,7 +30,8 @@ def test_backbone_returns_the_patch_grid_of_the_current_view(small, monkeypatch)
     assert (out - other_view).abs().mean() > (out - other_goal).abs().mean()
 
     teacher = TEACHERS["vggt"](cfg, 8, 4, backbone=backbone)
-    loss = teacher.loss(torch.randn(2, 8, 4, 4), teacher.targets(rgb, goal, {}))
+    targets = teacher.targets(rgb, goal, {})
+    loss = teacher.loss(torch.randn(2, 8, 4, 4), torch.randn(2, cfg.hidden_dim), targets)["vggt"]
     assert loss.isfinite() and not any("trunk.frame" in k for k in teacher.state_dict())
 
     cfg.vggt_layer = 0

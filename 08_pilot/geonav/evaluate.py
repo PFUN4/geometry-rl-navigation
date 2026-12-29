@@ -88,8 +88,9 @@ def evaluate(checkpoint, cfg, episodes, envs, seed=0, greedy=False) -> list:
     begin(range(n))
     while any(c is not None for c in current):
         obs = stack(observations)
-        rgb, goal = (torch.from_numpy(obs[k]).to(device)[None] for k in ("rgb", "goal"))
-        logits, _, hidden, _ = policy(rgb, goal, previous[None], start[None], hidden)
+        view = policy.look(torch.from_numpy(obs["rgb"]).to(device))[None]
+        goal = policy.look(torch.from_numpy(obs["goal"]).to(device))[None]
+        logits, _, hidden, *_ = policy(view, goal, previous[None], start[None], hidden)
         start[:] = False
         logp = logits[0].log_softmax(-1).cpu().numpy()
         active = [i for i in range(n) if current[i] is not None]
@@ -116,6 +117,10 @@ def summary(results) -> dict:
         rows = [r for r in results if r["difficulty"] == name]
         if rows:
             out[name] = mean(rows)
+    arrived = [r for r in results if r["success"]]
+    if arrived:  # how precisely the successful episodes ended
+        for k in ("stop_error", "heading_error"):
+            out["all"][k] = float(np.mean([r[k] for r in arrived]))
     return out
 
 
@@ -161,7 +166,7 @@ def main(argv=None):
             rows = evaluate(checkpoint, cfg, episodes, envs, a.seed, a.greedy)
             out = dict(
                 arm=saved["arm"], teacher=saved["teacher"], seed=saved["seed"],
-                steps=checkpoint["steps"], greedy=a.greedy,
+                network=saved["network"], steps=checkpoint["steps"], greedy=a.greedy,
                 episodes_file=os.path.abspath(a.episodes), summary=summary(rows), results=rows,
             )  # fmt: skip
             target = re.sub(r"policy_(\d+)\.pt$", r"eval_\1.json", path)

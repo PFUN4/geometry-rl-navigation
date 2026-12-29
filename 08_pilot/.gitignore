@@ -3,3 +3,4 @@ scenes/
 third_party/
 .pytest_cache/
 data/
+weights/

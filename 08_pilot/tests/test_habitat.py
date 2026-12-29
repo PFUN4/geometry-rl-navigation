@@ -82,24 +82,25 @@ def test_no_sliding_along_walls(env):
 
 def test_turning_directions_and_pose_label(env):
     env.reset(episode(env, [-2, 0, 3], 0.0, [-2, 0, 1], 0.0))
-    obs = env.step(LEFT)[0]
-    pose = obs["labels"]["pose"]
+    env.step(LEFT)
+    pose = env.labels()["pose"]
     # After a left turn the goal lies to the right (+x) and is turned right relative to us.
     assert pose[0] > 0.3 and pose[2] < -1.9
     assert abs(math.degrees(math.atan2(pose[4], pose[3])) + 10) < 0.1
     env.step(RIGHT)
-    assert abs(env.step(RIGHT)[0]["labels"]["pose"][0] + pose[0]) < 0.02
+    env.step(RIGHT)
+    assert abs(env.labels()["pose"][0] + pose[0]) < 0.02
 
 
 def test_visibility_label_at_the_goal_and_facing_away(env):
     obs = env.reset(episode(env, [-2, 0, 1], 0.3, [-2, 0, 1], 0.3))
-    assert obs["labels"]["pose"][5] > 0.95
+    assert env.labels()["pose"][5] > 0.95
     assert np.abs(obs["rgb"].astype(int) - obs["goal"]).mean() < 2
     obs = env.reset(episode(env, [-2, 0, 1], 0.3 + math.pi, [-2, 0, 1], 0.3))
-    assert obs["labels"]["pose"][5] < 0.05
+    assert env.labels()["pose"][5] < 0.05
     # Behind the inner wall at x = 0, facing the goal position: the wall hides everything.
     obs = env.reset(episode(env, [1, 0, -3], math.pi / 2, [-2, 0, -3], math.pi / 2))
-    assert obs["labels"]["pose"][5] < 0.05
+    assert env.labels()["pose"][5] < 0.05
 
 
 def test_depth_label_in_front_of_a_wall(rooms):
@@ -110,7 +111,8 @@ def test_depth_label_in_front_of_a_wall(rooms):
     e.load_scene(rooms[0])
     y = e.sim.pathfinder.snap_point(np.float32([-2.5, 0, 0]))[1]
     ep = Episode(rooms[0], [-2.5, y, 0], math.pi / 2, [-2.5, y, 2], 0.0, 2.0)
-    label = e.reset(ep)["labels"]["depth"]
+    e.reset(ep)
+    label = e.labels()["depth"]
     assert (label == 1).all(), label
     e.close()
 
@@ -122,16 +124,46 @@ def test_path_label_goes_around_the_wall(rooms):
     e.load_scene(rooms[0])
     snap = e.sim.pathfinder.snap_point
     start, goal = snap(np.float32([-1, 0, -3])), snap(np.float32([1, 0, -3]))
-    obs = e.reset(Episode(rooms[0], list(start), 0.0, list(goal), 0.0, e.geodesic(start, goal)))
+    e.reset(Episode(rooms[0], list(start), 0.0, list(goal), 0.0, e.geodesic(start, goal)))
     # 2 m apart, but the wall between them ends at z = 0, so the walk is over 6 m.
-    assert 6.0 < obs["labels"]["path"] < 7.0
-    before = obs["labels"]["path"]
+    before = e.labels()["path"]
+    assert 6.0 < before < 7.0
     for _ in range(18):
-        obs = e.step(LEFT)[0]
-    assert abs(obs["labels"]["path"] - before) < 1e-3  # turning does not change it
-    after = e.step(FORWARD)[0]["labels"]["path"]
+        e.step(LEFT)
+    assert abs(e.labels()["path"] - before) < 1e-3  # turning does not change it
+    e.step(FORWARD)
+    after = e.labels()["path"]
     assert 0.15 < before - after <= 0.26
     e.close()
+
+
+def test_reach_label_stops_at_walls_and_sees_past_them(rooms):
+    from geonav.config import make_config
+
+    e = ImageNavEnv(make_config("N", gpu=-1, device="cpu"), rooms[:1], seed=0)
+    e.load_scene(rooms[0])
+
+    def reach(x, z, yaw, walk):
+        e.cfg.reach_walk = walk
+        start = e.sim.pathfinder.snap_point(np.float32([x, 0, z]))
+        e.reset(Episode(rooms[0], list(start), yaw, [-2, start[1], 1], 0.0, 2.0))
+        return e.labels()["reach"]
+
+    # Looking along -x at the outer wall, whose inner face is 1.45 m away: rows 0 to 2 are floor.
+    np.testing.assert_array_equal(reach(-2.5, 1, math.pi / 2, 6.0).min(1), [1, 1, 1, 0, 0, 0, 0, 0])
+    # Looking along +x at the inner wall at x = 0, which ends at z = 0. The floor behind it is
+    # not in view. It counts only when the walk around the wall is allowed.
+    near, far = (reach(-1, -3, -math.pi / 2, walk) for walk in (4.0, 9.0))
+    # Columns 0 and 1 lie outside the building.
+    assert near[0, 2:].all() and not near[3:, 2:7].any() and not near[:, :2].any()
+    assert far[3:, 2:7].all() and not far[:, :2].any()
+    e.close()
+
+
+def test_stop_and_heading_errors(env):
+    env.reset(episode(env, [-2, 0, 1.5], math.radians(-170), [-2, 0, 1], math.radians(170)))
+    info = env.step(STOP)[3]
+    assert abs(info["stop_error"] - 0.5) < 0.01 and abs(info["heading_error"] - 20) < 0.1
 
 
 def test_random_episodes_respect_distance_and_scene_rotation(rooms, small):
@@ -140,7 +172,7 @@ def test_random_episodes_respect_distance_and_scene_rotation(rooms, small):
     seen = []
     for _ in range(6):
         obs = e.reset()
-        assert obs["labels"] == {} and obs["rgb"].shape == (112, 112, 3)
+        assert set(obs) == {"rgb", "goal"} and e.labels() == {} and obs["rgb"].shape == (112, 112, 3)
         assert 1.0 <= e.episode.distance <= 3.0
         seen.append(e.scene)
     e.close()
@@ -183,12 +215,15 @@ def finished_runs(rooms, tmp_path_factory):
     scenes.write_text("\n".join(rooms[:2]))
     small = ("device=cpu gpu=-1 num_envs=1 minibatches=1 rollout=16 aux_frames=4 "
              "base_channels=16 max_episode_steps=30 vggt_weights=random-debug save_every=16 "
-             "total_steps=32").split()  # fmt: skip
+             "dune_weights=random-debug fusion_dim=48 total_steps=32").split()  # fmt: skip
     commands = {
         f"{arm}_{seed}": ["train", "--arm", arm, "--seed", str(seed), "--scenes", str(scenes),
                           "--out", str(folder / f"{arm}_{seed}"), *small]
-        for seed, arms in enumerate(["ABCDFH", "ADF"]) for arm in arms
+        for seed, arms in enumerate(["ACDFR", "ARF"]) for arm in arms
     }  # fmt: skip
+    # One arm with the DUNE network. It is evaluated, but reports refuse to mix networks.
+    commands["dune_R_0"] = ["train", "--arm", "R", "--seed", "0", "--scenes", str(scenes),
+                            "--out", str(folder / "dune_R_0"), *small, "network=dune"]  # fmt: skip
     run_all(list(commands.values()))
     return folder, commands
 
@@ -210,9 +245,13 @@ def test_every_arm_trains_evaluates_and_reports(finished_runs, rooms, capsys):
     assert len(policies) == 9
     run_all([["evaluate", "--episodes", episodes, "--policy", *policies, "--num-envs", "3",
               "--device", "cpu", "--gpu", "-1"]])  # fmt: skip
-    report.main([str(p) for p in folder.glob("*/eval_32.json")])
+    results = [str(p) for p in folder.glob("*/eval_32.json")]
+    with pytest.raises(ValueError, match="differ in network"):
+        report.main(results)
+    report.main([p for p in results if "dune" not in p])
     out = capsys.readouterr().out
-    assert "| F (vggt) | 2 |" in out and "| D minus F (vggt) | 2 |" in out
+    assert "| F (route) | 2 |" in out and "| R minus F (route) | 2 |" in out
+    assert "| R minus C | 1 |" in out and "| C minus R" not in out
 
     # Same result with a different number of workers.
     saved = torch.load(policies[0], weights_only=True)
